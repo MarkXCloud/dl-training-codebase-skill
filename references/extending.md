@@ -1,5 +1,8 @@
 # Extending the codebase
 
+Worked examples, not specifications. Take the shape and the reasoning; match the
+surrounding code's actual conventions.
+
 The extension mechanism, for every component type, is the same three steps:
 
 1. Write a Python file next to its siblings.
@@ -7,7 +10,11 @@ The extension mechanism, for every component type, is the same three steps:
 3. Import it in your config and assign it to the contract attribute.
 
 There is no registration, no decorator, no entry point, no string name. If you
-find yourself adding one, re-read the anti-patterns in `SKILL.md`.
+find yourself adding one, re-read the smells in `SKILL.md`.
+
+Adding one component is one file and one config line. Resist the pull to also
+introduce a base class for it, refactor its existing siblings into a common
+shape, or generalize it for a second case nobody has asked for.
 
 ---
 

@@ -1,262 +1,166 @@
 ---
 name: dl-training-codebase
-description: Build or extend a deep-learning training codebase that stays hackable — executable Python configs holding instantiated objects, duck-typed contracts instead of base classes, distributed complexity pushed out of the training loop, and subclass-and-vendor over wrapper layers. Use when scaffolding a new training repo, adding a dataset/loss/metric/scheduler to an existing one, designing a config system, wiring multi-GPU training, or reviewing training code for accidental framework-building. Also use when the user is frustrated that PyTorch Lightning / MMEngine / HuggingFace Trainer is "too hard to modify".
+description: Design principles for deep-learning training code that stays hackable — what to build, what to refuse to build, and how to tell which is which. Favors plain Python over machinery, duplication over the wrong abstraction, and the smallest change that works. Use when scaffolding a training repo, adding a dataset/loss/metric/scheduler, designing a config system, wiring multi-GPU training, judging whether an abstraction is worth it, or when someone is frustrated that Lightning / MMEngine / HF Trainer is "too hard to modify".
 ---
 
-# Hackable deep-learning training codebases
+# Hackable training codebases
+
+## The bet
 
 Most training frameworks optimize for *not writing code*. This one optimizes for
-*being able to change any line of code*. Every decision below trades some
-convenience for the ability to open one file, read it top to bottom, and edit it.
+*time-to-change*: how long it takes to open the codebase and alter an arbitrary
+behavior. Everything below trades some convenience, some reuse, and some
+generality for that one variable.
 
-Apply this when the user is building research code they will modify constantly —
-not when they need a production training service that many teams configure
-without reading.
+That bet pays off for a few researchers iterating hard on a model. It stops
+paying as the number of people who use the code without reading it grows. See
+`references/tradeoffs.md` before recommending it into the wrong situation.
 
-## The one-paragraph version
+## Restraint comes first
 
-The config is a Python file that constructs real objects. The launcher reads a
-fixed list of attribute names off that file and runs a plain training loop.
-Anything that needs to change upstream behavior subclasses it and copies what it
-must. Distributed correctness lives in decorators and two aggregation calls, so
-the training loop reads like single-GPU code. There is no registry, no builder,
-no plugin system, and no abstract base class with more than two methods.
+Frameworks do not start bloated. They accrete, one reasonable-looking addition at
+a time. So the first discipline is applied to your own output, not to the code.
 
-## 1. Config is executable Python holding instantiated objects
+- **Make the smallest change that satisfies the request.** Adding a loss is one
+  class and one config line. That is the whole task.
+- **Work inside the host codebase's conventions.** If it already has a registry,
+  a `Trainer`, or YAML configs, use them. These principles govern code you are
+  writing now — they are not a mandate to migrate someone's repo, and an
+  unsolicited architecture critique is noise.
+- **Do not abstract for a second case that does not exist.** Write the first case
+  concretely. Extract only when you have two real ones in front of you.
+- **Do not add plumbing nobody asked for** — no config dataclass for three
+  values, no base class with one subclass, no try/except around code that should
+  fail loudly.
+- **Match your explanation to the change.** A 20-line edit does not need a design
+  rationale.
 
-The config file is imported and executed. It assigns **already-constructed
-objects**, not strings or dicts that describe objects.
+Calibration:
 
-```python
-# configs/res50_cifar10.py
-import timm, torch
-from dataset import CIFAR10
-from evaluation import Accuracy
+| Request | Right-sized | Over-designed |
+|---|---|---|
+| "add focal loss" | one class in the losses file, one config line | a loss registry, a `BaseLoss` ABC, refactoring the existing losses to match |
+| "eval accuracy looks too high on 8 GPUs" | point at `gather` vs `gather_for_metrics` | redesign the metric protocol |
+| "add a dataset" | subclass, `collate_fn`, import it in the config | a dataset factory and a `DatasetConfig` schema |
+| "start a new training repo" | ~6 files, a 25-line loop | plugin system, hook lifecycle, config validation |
 
-num_classes = 10
-model = timm.create_model('resnet50', pretrained=False, num_classes=num_classes)
-optimizer = torch.optim.AdamW(model.parameters(), lr=5e-3, weight_decay=0.02)
-metric = Accuracy(topk=(1, 5))
-```
+If the request is genuinely underspecified, ask. Do not resolve ambiguity by
+building every branch.
 
-Load it with `importlib`, not `exec` and not `__import__`:
+## Principles
 
-```python
-def load_module(script_path):
-    """Equivalent to `import <script_path>` for an arbitrary .py file."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("module_script", script_path)
-    module_script = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module_script)
-    return module_script
-```
+### 1. Indirection must earn its keep
 
-Why this and not YAML + a registry: the config gets IDE autocomplete and
-go-to-definition, arbitrary Python (loops, conditionals, `lambda` transforms,
-computed values), and zero glue code between "config says ResNet50" and "a
-ResNet50 exists". A new component needs no registration step — you import it.
+The question for any layer is: *what does this let me do that I could not do by
+calling the thing directly?* A registry that maps `'resnet50'` to a constructor
+you could have imported has no answer. Neither does a wrapper that forwards every
+call, or a factory with one product.
 
-The cost, which you must accept knowingly: the config is not serializable, not
-sendable over a wire, not diffable as data, and not safe to accept from an
-untrusted source. Archive it by **copying the file itself** into the run
-directory. If the user needs machine-generated or remotely-submitted configs,
-this pattern is the wrong choice — say so instead of bolting a serializer on.
+This is why the config is executable Python that constructs real objects rather
+than data describing them — `model = timm.create_model('resnet50', ...)`, loaded
+with `importlib`. The layer between "config says ResNet50" and "a ResNet50
+exists" is deleted, not implemented. Adding a component needs no registration
+step; you import it.
 
-## 2. The contract is a list of attribute names, not a base class
+The cost is real: the config is not serializable, not machine-generatable, and
+unsafe from untrusted input. Archive it by copying the file. If the user needs
+configs from a UI or a sweep service, that cost is disqualifying — say so and use
+structured configs instead.
 
-The launcher pulls what it needs by name. That name list *is* the interface:
+### 2. Contracts can be conventions
 
-```python
-model            = module_loader.model
-loss_fn          = module_loader.loss_fn
-train_set        = module_loader.train_set
-test_set         = module_loader.test_set
-optimizer        = module_loader.optimizer
-iter_scheduler   = module_loader.iter_scheduler
-epoch_scheduler  = module_loader.epoch_scheduler
-metric           = module_loader.metric
-saver_config     = module_loader.saver_config
-```
+The launcher reads a fixed list of attribute names off the config module
+(`model`, `loss_fn`, `train_set`, `optimizer`, `metric`, …). That list *is* the
+interface. Nothing validates it, and an `AttributeError` at startup is a good
+enough error message for a contract with one consumer.
 
-Write that list down in the README. Nothing enforces it, and nothing should —
-a `KeyError`-shaped `AttributeError` at startup is a fine error message, and it
-costs zero abstraction. See `references/config-contract.md`.
+Formalize a contract when it has real consumers who need to discover it, or when
+violations fail late and confusingly. Not before. Read all the attributes in one
+block near the top so failures happen early and together — that is most of the
+value a schema would have given you, for free.
 
-## 3. Split config vs. CLI by "what to run" vs. "how to run"
+### 3. Duplication beats the wrong abstraction, especially across a library boundary
 
-- **Config** — what the experiment *is*: model, dataset, augmentation, loss,
-  learning rate, schedule, metric, monitored quantity. Changing these makes it a
-  different experiment, so they belong in the archived file.
-- **CLI** — how this invocation runs: `epoch`, `batch_per_gpu`, `num_workers`,
-  `seed`, `resume`, `--wandb`, `--tb`. Changing these does not change what is
-  being measured.
+When you need different behavior from a library class, subclass it. When the
+method is eighty lines and you need to change line forty, copy the eighty lines
+and change line forty.
 
-Use `fire.Fire()` so a function signature becomes the CLI directly. Do not write
-`argparse` boilerplate that duplicates the signature:
+This is the load-bearing one, and it runs against the instinct to avoid
+duplication. A wrapper that intercepts and re-dispatches is harder to read than
+the copy, and it breaks confusingly when upstream shifts. The copy breaks
+loudly, in one place, at the version bump.
 
-```python
-def train(config: str, epoch=24, seed=3407, batch_per_gpu=64,
-          num_workers=4, grad_step=1, wandb=False, tb=False, resume=''):
-    ...
-```
+What makes it sustainable rather than reckless: pin the upstream version, note
+the provenance in a comment, copy the smallest unit containing your change, and
+keep a list of what you vendored. Without that discipline it decays into an
+unmaintainable fork — so if the team will not keep it, do not start.
 
-`template train configs/res50_cifar10.py --epoch 100 --wandb` just works.
+Use the library's real extension point when one actually fits. Vendoring is for
+when it does not.
 
-## 4. Loss functions return a dict that always contains `loss`
+### 4. Put complexity where it can be ignored
 
-```python
-class ClsCrossEntropy(nn.CrossEntropyLoss):
-    name = 'CrossEntropy'
+Distributed training has irreducible complexity. The choice is where it lives.
+Here it lives in decorators (`@on_main_process` on `print`, `log`, `save_state`)
+and in an `Accelerator` subclass — so the training loop contains no rank checks,
+no sampler epoch calls, no `.module` unwrapping, and reads like single-GPU code.
 
-    def forward(self, input: Tensor, target: Tensor) -> dict:
-        return dict(loss=F.cross_entropy(input, target, weight=self.weight, ...))
-```
+The general form: push what a reader does not need to understand behind a name
+they can trust, and keep what they must reason about in front of them, in
+sequence. The 25-line training loop is the artifact. Note the direction — this is
+*not* "hide it in a `Trainer` with overridable hooks", which moves complexity to
+somewhere the reader must reconstruct it by tracing dispatch.
 
-Two rules, both load-bearing:
+### 5. Uniform shapes, so the loop never branches
 
-- **Subclass the framework's loss, don't wrap it.** You inherit `reduction`,
-  `weight`, `.train()`/`.eval()`, and device movement for free.
-- **Always a dict, even for a single term.** The training loop backprops
-  `loss_dict['loss']` and logs the whole dict. A three-term loss then needs
-  *zero* changes to the loop — it just returns
-  `dict(loss=..., loss_cls=..., loss_box=...)`.
+Losses always return a dict containing `loss`, even for a single term. Metrics
+always `add_batch` then `compute`. Consequence: adding a three-term loss requires
+no change to the training loop or the logging, because the shape did not change.
 
-## 5. Metrics accumulate then compute; they never reduce per batch
+The taste here is to spend a little uniformity up front to avoid special cases
+forever. It is also why metrics accumulate and compute at the end rather than
+averaging per batch — that shape is correct for mAP and AUC, and costs nothing
+for accuracy.
 
-```python
-class _Evaluator(metaclass=ABCMeta):
-    @abstractmethod
-    def add_batch(self, pred, label): ...
-    @abstractmethod
-    def compute(self): ...
-```
+### 6. Be explicit exactly where silence corrupts results
 
-`add_batch` buffers to CPU; `compute` produces a `dict` of named scalars and
-**resets the buffers**. This is the only correct shape for metrics that are not
-averages of per-batch values (mAP, AUC, top-k over the full set) and it costs
-nothing for the ones that are.
+Most defaults should be quiet. A few must not be, because getting them wrong
+produces a plausible number instead of an error:
 
-The returned keys are how the saver identifies the monitored metric
-(`monitor='accuracy@top1'`), so name them stably.
+- `monitor` and `higher_is_better` are stated, not inferred from a metric name.
+- `gather_for_metrics`, not `gather` — plain gather keeps the sampler's padding
+  and silently inflates every eval number you will ever report.
+- Per-rank seed offsets, or all GPUs draw identical augmentations.
+- `unwrap=True` for the shipped weights, `unwrap=False` for resumable state.
 
-## 6. Push distributed complexity out of the training loop
+Verbosity is worth paying where the failure mode is a wrong number rather than a
+crash. Elsewhere it is clutter. `references/distributed.md` has the full list.
 
-The loop should read like single-GPU code. Achieve that with three mechanisms:
+## Smells
 
-**Rank-0 gating by decorator, at the definition site.**
+Each indicates a principle above got traded away. They apply to code being
+written now — not as a license to audit code you were not asked about.
 
-```python
-class MainConsole(Console):
-    @state.on_main_process
-    def print(self, *args, **kwargs): super().print(*args, **kwargs)
+- A registry, builder, or `build_from_cfg` layer (1)
+- A `Trainer` class, or a hook/callback/lifecycle system (4)
+- An ABC with more than about two abstract methods — that is a hook framework
+  wearing a protocol's clothes (1)
+- A wrapper extracted to avoid copying twenty lines (3)
+- `if rank == 0` inside the training loop (4)
+- A loss returning a bare tensor; a metric averaged per batch (5)
+- Config-vs-CLI confusion: model or augmentation choices behind a flag, or
+  `epoch`/`num_workers` frozen into the archived config. What the experiment
+  *is* goes in the config; how this invocation runs goes on the CLI.
 
-    @state.on_main_process
-    def log(self, *args, **kwargs): ...
-```
+## References
 
-Now every call site is rank-safe. Same for `save_state` and `save_best_model`.
-
-**A shared-`__dict__` singleton** so any module can construct the console and
-get the same object without passing it around:
-
-```python
-_singleton_dict = dict()
-
-class MainConsole(Console):
-    _single_dict = _singleton_dict
-    def __init__(self, *args, **kwargs):
-        self.__dict__ = self._single_dict
-        if not self.initialized:
-            super().__init__(*args, **kwargs)
-
-    @property
-    def initialized(self):
-        return self._single_dict != {}
-```
-
-**Exactly two aggregation points**, both explicit:
-
-```python
-all_outputs, all_label = accelerator.gather_for_metrics((outputs, label))  # eval
-train_loss_dict = reduce(loss_dict)                                        # loss
-```
-
-`gather_for_metrics` — not plain `gather` — because it drops the padding samples
-the distributed sampler added, which otherwise silently inflates your metrics.
-
-## 7. Subclass and vendor rather than wrap
-
-When you need different behavior from a library class, subclass it and override
-the method. When the method is 80 lines and you need to change line 40, **copy
-the 80 lines in and change line 40** — with a comment saying where it came from.
-
-```python
-class SimplerAccelerator(Accelerator):
-    def backward(self, loss, **kwargs):
-        ...  # copied from accelerate, plus:
-        if self.gradient_state.sync_gradients and self.grad_clipper is not None:
-            self.unscale_gradients()
-            self.grad_clipper.clip()
-```
-
-This is the whole point of the codebase and it runs against the instinct to
-avoid duplication. A wrapper layer that intercepts and re-dispatches is *harder*
-to read and debug than a copied method, and it breaks in confusing ways when the
-upstream class changes. A copied method breaks loudly, in one place, at the
-version bump.
-
-Pin the upstream version when you vendor. Note the source in a comment.
-
-## 8. Run artifacts: one timestamped directory, config copied in
-
-```
-{project_dir}/{config_stem}/{YYYYmmdd_HH_MM_SS}/
-    res50_cifar10.py        # the exact config, copied
-    checkpoints/
-        checkpoint_0/ ...   # rotated, keep last `total_limit`
-    best.pt                 # updated when `monitor` improves
-    result.json
-```
-
-The saver takes `monitor` (a key from `metric.compute()`) and `higher_is_better`
-so "best" is explicit rather than assumed. Resume reads the epoch back out of
-the checkpoint directory name.
-
-## Anti-patterns — do not do these
-
-These are the defaults you will drift toward. Each one destroys a specific
-property above.
-
-- **Do not add a registry, builder, or `build_from_cfg` layer.** If the config
-  can `import` and call the constructor, a registry is pure indirection. This is
-  the single most common way this architecture gets ruined.
-- **Do not turn the config into a dict of strings** so it can be YAML/JSON
-  "later". You lose every benefit of §1 and gain a resolver to maintain.
-- **Do not write `if rank == 0` / `if accelerator.is_main_process` inside the
-  training loop.** Push it to a decorator on the function being called.
-- **Do not use plain `gather` for evaluation.** Use `gather_for_metrics`.
-- **Do not write an ABC with more than two abstract methods.** An ABC declares a
-  protocol. If you want to share implementation, write a plain function. If your
-  base class has `setup`/`before_epoch`/`after_epoch`/`before_step`/... you have
-  built a hook framework, which is the thing this design exists to avoid.
-- **Do not have losses return a bare tensor.** Always the dict of §4.
-- **Do not extract a wrapper/adapter layer to avoid copying code.** Copy it. §7.
-- **Do not add a `Trainer` class.** The training loop is 25 lines in a plain
-  function. A `Trainer` with overridable methods reintroduces exactly the
-  "can't step into it to insert a change" problem.
-- **Do not silently reduce metrics per batch and average.** §5.
-- **Do not put `epoch`/`batch_size`/`num_workers` in the config file**, or
-  model/augmentation choices in the CLI. §3.
-- **Do not add a plugin/hook/callback system** because a future task "might need
-  it". The extension mechanism is: write a Python file, import it in your config.
-
-## Reference files
-
-- `references/config-contract.md` — the full attribute contract and a complete
-  annotated config.
-- `references/extending.md` — step-by-step for adding a dataset, loss, metric,
-  scheduler, gradient clipper, or tracker.
-- `references/distributed.md` — rank-0 gating, gathering, checkpointing, seeding,
-  and the mistakes that corrupt metrics silently.
+- `references/config-contract.md` — the attribute contract, an annotated config,
+  and the two consistency rules that silently produce wrong numbers.
+- `references/extending.md` — worked examples for dataset, loss, metric,
+  scheduler, gradient clipper, tracker, subcommand.
+- `references/distributed.md` — rank-0 gating, gathering, checkpointing, seeding.
 - `references/tradeoffs.md` — what each decision costs and when to choose
   differently.
+
+Treat the reference code as illustration, not specification. Adapt it to the
+codebase you are actually in.

@@ -7,25 +7,43 @@ Most training frameworks optimize for *not writing code*. This skill encodes an
 architecture that optimizes for *being able to change any line of code* — the
 design distilled from [MarkXCloud/Template](https://github.com/MarkXCloud/Template).
 
-## What it encodes
+## The bet
 
-- **Config is executable Python holding instantiated objects** — no registry, no
-  builder, no `type: 'ResNet50'` strings. Loaded with `importlib`, archived by
-  copying the file.
-- **The contract is a list of attribute names**, not a base class.
-- **Losses return a dict** that always contains `loss`, so multi-term losses need
-  zero changes to the training loop.
-- **Metrics accumulate then compute**, never reduce per batch.
-- **Distributed complexity lives in decorators and two aggregation calls**, so
-  the training loop reads like single-GPU code.
-- **Subclass and vendor rather than wrap** — when you need to change line 40 of
-  an 80-line upstream method, copy the 80 lines and change line 40.
-- **Split config vs. CLI by "what to run" vs. "how to run".**
+Most training frameworks optimize for *not writing code*. This one optimizes for
+*time-to-change*: how long it takes to open the codebase and alter an arbitrary
+behavior. The skill is about the judgment calls that follow from that bet — what
+to build, what to refuse to build, and how to tell which is which.
 
-It also ships a **strong anti-pattern list** — the defaults a model (or a person)
-drifts toward that quietly destroy each property above. No registry layer, no
-`Trainer` class, no hook system, no `if rank == 0` in the training loop, no ABC
-with more than two abstract methods.
+## Principles
+
+- **Indirection must earn its keep.** A registry that maps `'resnet50'` to a
+  constructor you could have imported has no answer to "what does this let me
+  do?". Hence configs that are executable Python constructing real objects.
+- **Contracts can be conventions.** A list of attribute names read in one block
+  at startup is a fine interface. Formalize when it has real consumers, not
+  before.
+- **Duplication beats the wrong abstraction**, especially across a library
+  boundary. Copy the eighty-line method and change line forty — with a pinned
+  version and a provenance comment.
+- **Put complexity where it can be ignored** — decorators and a subclass, so the
+  training loop stays 25 readable lines. Not behind hooks the reader must trace.
+- **Uniform shapes, so the loop never branches.** Losses always return a dict;
+  metrics always accumulate then compute.
+- **Be explicit exactly where silence corrupts results** — `gather_for_metrics`
+  vs `gather`, per-rank seeds, `unwrap` on save. Quiet everywhere else.
+
+## Restraint
+
+The skill's first section is applied to Claude's own output, not to your code:
+make the smallest change that satisfies the request, work inside the host
+codebase's existing conventions, and don't abstract for a second case that
+doesn't exist. It ships a calibration table of right-sized versus over-designed
+responses, because a skill full of architectural principles otherwise tempts a
+model to turn "add a loss function" into a refactor.
+
+The smell list (registry layers, `Trainer` classes, hook systems, rank checks in
+the loop) is scoped to code being written now — explicitly not a license to audit
+a repo nobody asked about.
 
 ## Install
 
@@ -53,10 +71,10 @@ that frustration is the problem this architecture exists to solve.
 ## Layout
 
 ```
-SKILL.md                        # always loaded: the 8 decisions + anti-patterns
+SKILL.md                        # always loaded: restraint, principles, smells
 references/
     config-contract.md          # the attribute contract, annotated config
-    extending.md                # adding each component type, step by step
+    extending.md                # worked examples per component type
     distributed.md              # rank-0 gating, gathering, checkpointing, seeding
     tradeoffs.md                # what each decision costs; when not to use this
 ```
