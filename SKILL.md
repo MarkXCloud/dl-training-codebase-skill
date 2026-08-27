@@ -1,6 +1,6 @@
 ---
 name: dl-training-codebase
-description: Design principles for deep-learning training code that stays hackable — what to build, what to refuse to build, and how to tell which is which. Favors plain Python over machinery, duplication over the wrong abstraction, and the smallest change that works. Use when scaffolding a training repo, adding a dataset/loss/metric/scheduler, designing a config system, wiring multi-GPU training, judging whether an abstraction is worth it, or when someone is frustrated that Lightning / MMEngine / HF Trainer is "too hard to modify".
+description: Design principles for deep-learning training code that stays hackable — what to build, what to refuse to build, and how to tell which is which. Favors plain Python over machinery, duplication over the wrong abstraction, and the smallest change that works. Use when scaffolding a training repo, adding a dataset/loss/metric/scheduler, designing a config system, wiring multi-GPU training, adding a second experimental variant or ablation arm, judging whether an abstraction is worth it, or when someone is frustrated that Lightning / MMEngine / HF Trainer is "too hard to modify".
 ---
 
 # Hackable training codebases
@@ -19,7 +19,10 @@ paying as the number of people who use the code without reading it grows. See
 ## Restraint comes first
 
 Frameworks do not start bloated. They accrete, one reasonable-looking addition at
-a time. So the first discipline is applied to your own output, not to the code.
+a time. So the first discipline is applied to your own output, not to the code:
+stay restrained, disciplined, and rule-following — never reach for a tool or an
+abstraction beyond what the request actually needs, and never over-engineer a
+task that a straight-line edit would settle.
 
 - **Make the smallest change that satisfies the request.** Adding a loss is one
   class and one config line. That is the whole task.
@@ -31,7 +34,12 @@ a time. So the first discipline is applied to your own output, not to the code.
   concretely. Extract only when you have two real ones in front of you.
 - **Do not add plumbing nobody asked for** — no config dataclass for three
   values, no base class with one subclass, no try/except around code that should
-  fail loudly.
+  fail loudly, no guard that restates an error the next line raises anyway.
+- **Comments are load-bearing or absent.** State the constraint the code cannot
+  show; at a counterintuitive spot, say why the obvious alternative fails. A
+  non-trivial mask or memory layout earns a small ASCII diagram. Never narrate
+  what the next line does, and never address the reviewer — that context dies at
+  merge.
 - **Match your explanation to the change.** A 20-line edit does not need a design
   rationale.
 
@@ -136,6 +144,33 @@ produces a plausible number instead of an error:
 Verbosity is worth paying where the failure mode is a wrong number rather than a
 crash. Elsewhere it is clutter. `references/distributed.md` has the full list.
 
+### 7. Variants are files, not flags
+
+Research code grows variants: a rival method, a second attention scheme, an
+ablation arm. The reflex is a switch — `variant: "block"`,
+`use_confidence_head: true` — and it is almost always wrong. A switch doubles
+the state space of every line downstream of it; three switches later the file
+is a matrix of half-tested combinations nobody dares delete. Keep the structure
+fixed: the code has one shape, the shape of the experiment actually being run.
+A knob you are not sweeping is a constant. A mechanism you decided against is
+deleted, not parked behind a flag — git remembers it. New behavior is a new
+file.
+
+The second variant subclasses the first, and the first stays a complete,
+single-file, readable implementation. Do not extract a shared base for two
+cases — that is principle 3 applied inside your own repo. And leave the
+neighbor untouched: adding variant B must not rename, restructure, or "improve"
+variant A, because A's numbers must stay comparable and the review diff should
+be your file only.
+
+At the experiment level the same rule reads: one frozen recipe plus one small
+launch script per arm, the script holding exactly the overrides that define the
+arm. Two arms differ by a two-file diff, not by an oral tradition of which
+flags were set. And when the variant reimplements a published method, the
+reference implementation is the spec — adopt its loss, constants, and
+checkpoint layout exactly; record deviations in a comment, not a config option.
+`references/experiment-variants.md` works through all of this.
+
 ## Smells
 
 Each indicates a principle above got traded away. They apply to code being
@@ -151,6 +186,12 @@ written now — not as a license to audit code you were not asked about.
 - Config-vs-CLI confusion: model or augmentation choices behind a flag, or
   `epoch`/`num_workers` frozen into the archived config. What the experiment
   *is* goes in the config; how this invocation runs goes on the CLI.
+- A config flag whose two settings mean "the old experiment" and "the new
+  one" (7)
+- A base class extracted for the second variant, or a diff that "improves" the
+  neighboring variant while adding yours (7)
+- More lines validating inputs than computing — a guard ladder in front of code
+  whose natural failure is already loud and one line away (7)
 
 ## References
 
@@ -159,6 +200,9 @@ written now — not as a license to audit code you were not asked about.
 - `references/extending.md` — worked examples for dataset, loss, metric,
   scheduler, gradient clipper, tracker, subcommand.
 - `references/distributed.md` — rank-0 gating, gathering, checkpointing, seeding.
+- `references/experiment-variants.md` — several research variants in one
+  codebase: fixed structure over switches, variant-subclasses-first, the
+  neighbor rule, per-arm recipes, cutting decision ceremony, lean comments.
 - `references/tradeoffs.md` — what each decision costs and when to choose
   differently.
 

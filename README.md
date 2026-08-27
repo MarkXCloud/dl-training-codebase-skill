@@ -31,15 +31,21 @@ to build, what to refuse to build, and how to tell which is which.
   metrics always accumulate then compute.
 - **Be explicit exactly where silence corrupts results** — `gather_for_metrics`
   vs `gather`, per-rank seeds, `unwrap` on save. Quiet everywhere else.
+- **Variants are files, not flags.** A second research variant subclasses the
+  first complete implementation and gets its own frozen recipe + launch script —
+  not a config switch. The neighboring variant stays byte-identical so its
+  numbers stay comparable.
 
 ## Restraint
 
-The skill's first section is applied to Claude's own output, not to your code:
-make the smallest change that satisfies the request, work inside the host
-codebase's existing conventions, and don't abstract for a second case that
-doesn't exist. It ships a calibration table of right-sized versus over-designed
-responses, because a skill full of architectural principles otherwise tempts a
-model to turn "add a loss function" into a refactor.
+The skill's first section is applied to Claude's own output, not to your code. It
+exists to keep model behavior **restrained, disciplined, and rule-following** —
+not tool-abusive, not over-engineered: make the smallest change that satisfies
+the request, work inside the host codebase's existing conventions, and don't
+abstract for a second case that doesn't exist. It ships a calibration table of
+right-sized versus over-designed responses, because a skill full of
+architectural principles otherwise tempts a model to turn "add a loss function"
+into a refactor.
 
 The smell list (registry layers, `Trainer` classes, hook systems, rank checks in
 the loop) is scoped to code being written now — explicitly not a license to audit
@@ -63,8 +69,9 @@ with YAML frontmatter. Verify with `/skills`.
 ## When it triggers
 
 Scaffolding a new training repo; adding a dataset / loss / metric / scheduler to
-an existing one; designing a config system; wiring multi-GPU training; reviewing
-training code for accidental framework-building. Also when someone is frustrated
+an existing one; designing a config system; wiring multi-GPU training; adding a
+second experimental variant or ablation arm; reviewing training code for
+accidental framework-building. Also when someone is frustrated
 that PyTorch Lightning / MMEngine / HuggingFace Trainer is "too hard to modify" —
 that frustration is the problem this architecture exists to solve.
 
@@ -76,6 +83,7 @@ references/
     config-contract.md          # the attribute contract, annotated config
     extending.md                # worked examples per component type
     distributed.md              # rank-0 gating, gathering, checkpointing, seeding
+    experiment-variants.md      # research variants: files over flags, per-arm recipes
     tradeoffs.md                # what each decision costs; when not to use this
 ```
 
