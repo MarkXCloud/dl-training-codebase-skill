@@ -1,210 +1,200 @@
 ---
 name: dl-training-codebase
-description: Design principles for deep-learning training code that stays hackable — what to build, what to refuse to build, and how to tell which is which. Favors plain Python over machinery, duplication over the wrong abstraction, and the smallest change that works. Use when scaffolding a training repo, adding a dataset/loss/metric/scheduler, designing a config system, wiring multi-GPU training, adding a second experimental variant or ablation arm, judging whether an abstraction is worth it, or when someone is frustrated that Lightning / MMEngine / HF Trainer is "too hard to modify".
+description: Coding style, writing conventions, and design principles for deep-learning and ML research codebases that stay hackable — across LLMs, RL, multimodal, and vision training. Favors plain Python over framework machinery, minimal diffs over drive-by refactors, duplication over the wrong abstraction, and files over config flags. Use when writing or refactoring training, model, loss, data, or eval code; adding an experimental variant or ablation arm; deciding whether an abstraction, config option, or guard is worth adding; cutting defensive boilerplate and noisy comments; wiring distributed training; or scaffolding a lean training repo.
 ---
 
-# Hackable training codebases
+# Hackable DL code: style, conventions, and design
 
 ## The bet
 
-Most training frameworks optimize for *not writing code*. This one optimizes for
-*time-to-change*: how long it takes to open the codebase and alter an arbitrary
-behavior. Everything below trades some convenience, some reuse, and some
-generality for that one variable.
+Most ML frameworks optimize for *not writing code*. This style optimizes for
+*time-to-change*: how quickly you can open a file, understand the exact
+execution path, and alter an arbitrary behavior without breaking neighboring
+experiments.
 
-That bet pays off for a few researchers iterating hard on a model. It stops
-paying as the number of people who use the code without reading it grows. See
-`references/tradeoffs.md` before recommending it into the wrong situation.
+Every rule below trades some generality, reuse, and ceremony for readability
+and surgical editability. These habits apply equally when writing modules inside
+a large trainer (LLM, RL, VLM) and when scaffolding a small standalone repo.
+See `references/tradeoffs.md` for where this style stops paying off.
 
-## Restraint comes first
+## Writing style and restraint
 
-Frameworks do not start bloated. They accrete, one reasonable-looking addition at
-a time. So the first discipline is applied to your own output, not to the code:
-stay restrained, disciplined, and rule-following — never reach for a tool or an
+Codebases rarely start bloated; they accrete one "reasonable" addition at a
+time. Apply the first discipline to your own output, not just to the code: stay
+**restrained, disciplined, and rule-following** — never reach for a tool or an
 abstraction beyond what the request actually needs, and never over-engineer a
 task that a straight-line edit would settle.
 
-- **Make the smallest change that satisfies the request.** Adding a loss is one
-  class and one config line. That is the whole task.
-- **Work inside the host codebase's conventions.** If it already has a registry,
-  a `Trainer`, or YAML configs, use them. These principles govern code you are
-  writing now — they are not a mandate to migrate someone's repo, and an
-  unsolicited architecture critique is noise.
-- **Do not abstract for a second case that does not exist.** Write the first case
-  concretely. Extract only when you have two real ones in front of you.
-- **Do not add plumbing nobody asked for** — no config dataclass for three
-  values, no base class with one subclass, no try/except around code that should
-  fail loudly, no guard that restates an error the next line raises anyway.
-- **Comments are load-bearing or absent.** State the constraint the code cannot
-  show; at a counterintuitive spot, say why the obvious alternative fails. A
-  non-trivial mask or memory layout earns a small ASCII diagram. Never narrate
-  what the next line does, and never address the reviewer — that context dies at
-  merge.
-- **Match your explanation to the change.** A 20-line edit does not need a design
-  rationale.
+- **Make the smallest change that satisfies the request.** Adding a loss term
+  is one function or class and one wiring line. Do not turn a targeted request
+  into a cleanup pass.
+- **Work inside the host codebase's conventions.** If the repo already uses
+  YAML recipes, Ray workers, FSDP, Megatron, or a registry, follow them. These
+  conventions govern the code you write now — they are not a license to migrate
+  a repo or deliver unsolicited architecture critiques.
+- **Do not abstract for a second case that does not exist.** Write the first
+  case concretely. Extract shared machinery only when real siblings justify it.
+- **Cut decision ceremony.** Add no plumbing nobody asked for — no dataclass
+  for three scalars, no base class with one subclass, no `try/except` around
+  code that should crash, no guard ladder restating an error the next line
+  already raises, and no defensive normalization of inputs only your own code
+  produces.
+- **Comments are load-bearing or absent.** State what the code cannot show: an
+  invariant, a constraint, or — at any counterintuitive spot — why the obvious
+  alternative breaks (`not X: X fails because ...`). Use a small ASCII diagram
+  for non-trivial attention masks, sequence packing, or memory layouts. Never
+  narrate the next line, and never write comments addressed to a PR reviewer —
+  that context dies at merge.
+- **Put optional imports in the branch that needs them.** Keep variant-specific
+  or heavy optional dependencies imported at their use site so the module stays
+  importable without them and the dependency boundary stays obvious.
+- **Leave neighboring code untouched.** Adding variant B or fixing bug X must
+  not rename, restyle, or "improve" sibling code. Keep diffs scoped to your
+  change so baselines remain comparable and review stays focused.
+- **Match your explanation to the change.** A 20-line edit does not need a
+  design rationale.
 
 Calibration:
 
 | Request | Right-sized | Over-designed |
 |---|---|---|
-| "add focal loss" | one class in the losses file, one config line | a loss registry, a `BaseLoss` ABC, refactoring the existing losses to match |
-| "eval accuracy looks too high on 8 GPUs" | point at `gather` vs `gather_for_metrics` | redesign the metric protocol |
-| "add a dataset" | subclass, `collate_fn`, import it in the config | a dataset factory and a `DatasetConfig` schema |
-| "start a new training repo" | ~6 files, a 25-line loop | plugin system, hook lifecycle, config validation |
+| "add a KL penalty term" | add the term to the loss dict, wire its constant/knob | a `LossRegistry`, a `BaseLoss` ABC, refactoring unrelated losses |
+| "add a second draft-model variant" | new file subclassing the first, frozen recipe + launch script | extracting a shared base class for two cases and adding config switches |
+| "eval metric looks inflated on 8 GPUs" | point at padding in `gather` vs `gather_for_metrics` (or reduction weighting) | redesigning the evaluator interface |
+| "add a custom collator/dataset" | one class or function, wired directly where it is used | a factory, a `DatasetConfig` schema, and dynamic string dispatch |
+| "start a lean training repo" | ~6 files, a linear 25-line loop | plugin system, hook lifecycle, config validation framework |
 
 If the request is genuinely underspecified, ask. Do not resolve ambiguity by
-building every branch.
+building every branch behind flags.
 
-## Principles
+## Design principles
 
 ### 1. Indirection must earn its keep
 
-The question for any layer is: *what does this let me do that I could not do by
-calling the thing directly?* A registry that maps `'resnet50'` to a constructor
-you could have imported has no answer. Neither does a wrapper that forwards every
-call, or a factory with one product.
+Every layer must answer: *what does this let me do that direct Python cannot?*
+A registry mapping `'model_a'` to a constructor you could have imported has no
+answer. Neither does a pass-through wrapper or a factory with one product.
 
-This is why the config is executable Python that constructs real objects rather
-than data describing them — `model = timm.create_model('resnet50', ...)`, loaded
-with `importlib`. The layer between "config says ResNet50" and "a ResNet50
-exists" is deleted, not implemented. Adding a component needs no registration
-step; you import it.
-
-The cost is real: the config is not serializable, not machine-generatable, and
-unsafe from untrusted input. Archive it by copying the file. If the user needs
-configs from a UI or a sweep service, that cost is disqualifying — say so and use
-structured configs instead.
+Keep configuration flat and close to where it is consumed. In a large shared
+trainer, use the host's structured configs with flat keys rather than nested
+option trees for values that always travel together. In a small greenfield
+research repo, executable Python configs that instantiate real objects delete
+the entire config-to-object resolver layer (see `references/minimal-repo-pattern.md`
+and `references/tradeoffs.md`).
 
 ### 2. Contracts can be conventions
 
-The launcher reads a fixed list of attribute names off the config module
-(`model`, `loss_fn`, `train_set`, `optimizer`, `metric`, …). That list *is* the
-interface. Nothing validates it, and an `AttributeError` at startup is a good
-enough error message for a contract with one consumer.
+Formalize an interface when multiple independent consumers need to discover it,
+or when violations fail late and confusingly — not before. For internal
+boundaries with one or two consumers, a short, explicit set of expected
+attributes or keys read together near the entry point gives fast failure at
+startup without schema boilerplate.
 
-Formalize a contract when it has real consumers who need to discover it, or when
-violations fail late and confusingly. Not before. Read all the attributes in one
-block near the top so failures happen early and together — that is most of the
-value a schema would have given you, for free.
+### 3. Duplication beats the wrong abstraction
 
-### 3. Duplication beats the wrong abstraction, especially across a library boundary
+Across a library boundary: use the library's real extension point when one
+fits; subclass when you need a small override; when a method is 80 lines and
+you need to change line 40, copy the 80 lines and change line 40. An
+intercepting wrapper is harder to read than the copy and breaks mysteriously
+when upstream shifts. Make vendoring sustainable: pin the upstream version,
+note provenance in a comment, copy the smallest unit, and track what you
+vendored.
 
-When you need different behavior from a library class, subclass it. When the
-method is eighty lines and you need to change line forty, copy the eighty lines
-and change line forty.
+Inside your own repo: do not invent a shared base class for two cases. Wait for
+the third real case before extracting shared structure.
 
-This is the load-bearing one, and it runs against the instinct to avoid
-duplication. A wrapper that intercepts and re-dispatches is harder to read than
-the copy, and it breaks confusingly when upstream shifts. The copy breaks
-loudly, in one place, at the version bump.
+### 4. Keep the core path linear; put plumbing where it can be ignored
 
-What makes it sustainable rather than reckless: pin the upstream version, note
-the provenance in a comment, copy the smallest unit containing your change, and
-keep a list of what you vendored. Without that discipline it decays into an
-unmaintainable fork — so if the team will not keep it, do not start.
+The core execution path (training step, rollout/forward pass, eval loop) is the
+primary artifact: a reader should follow it top-to-bottom without tracing hook
+dispatch. Push boilerplate I/O and rank-0 gating behind names the reader can
+trust — decorators (`@on_main_process` on logging/saving) and small single-purpose
+helpers — rather than a `Trainer` class with overridable lifecycle callbacks.
 
-Use the library's real extension point when one actually fits. Vendoring is for
-when it does not.
+### 5. Uniform shapes, so control flow never branches
 
-### 4. Put complexity where it can be ignored
+Spend a little uniformity up front to eliminate special cases everywhere
+downstream:
 
-Distributed training has irreducible complexity. The choice is where it lives.
-Here it lives in decorators (`@on_main_process` on `print`, `log`, `save_state`)
-and in an `Accelerator` subclass — so the training loop contains no rank checks,
-no sampler epoch calls, no `.module` unwrapping, and reads like single-GPU code.
-
-The general form: push what a reader does not need to understand behind a name
-they can trust, and keep what they must reason about in front of them, in
-sequence. The 25-line training loop is the artifact. Note the direction — this is
-*not* "hide it in a `Trainer` with overridable hooks", which moves complexity to
-somewhere the reader must reconstruct it by tracing dispatch.
-
-### 5. Uniform shapes, so the loop never branches
-
-Losses always return a dict containing `loss`, even for a single term. Metrics
-always `add_batch` then `compute`. Consequence: adding a three-term loss requires
-no change to the training loop or the logging, because the shape did not change.
-
-The taste here is to spend a little uniformity up front to avoid special cases
-forever. It is also why metrics accumulate and compute at the end rather than
-averaging per batch — that shape is correct for mAP and AUC, and costs nothing
-for accuracy.
+- **Losses always return a dict containing `'loss'`**, even for a single term.
+  Adding auxiliary terms (KL, entropy, confidence, box loss) needs zero changes
+  to the loop, reduction, or logging.
+- **Metrics accumulate state then `compute()` at the end** rather than averaging
+  per batch — correct for non-decomposable or uneven-batch metrics (pass@k, F1,
+  AUC, mAP, exact match) and trivial for simple means.
 
 ### 6. Be explicit exactly where silence corrupts results
 
-Most defaults should be quiet. A few must not be, because getting them wrong
-produces a plausible number instead of an error:
+Skip validation where failure is already an immediate crash. Spend explicitness
+and loud assertions where getting it wrong produces a plausible wrong number or
+a delayed hang:
 
-- `monitor` and `higher_is_better` are stated, not inferred from a metric name.
-- `gather_for_metrics`, not `gather` — plain gather keeps the sampler's padding
-  and silently inflates every eval number you will ever report.
-- Per-rank seed offsets, or all GPUs draw identical augmentations.
-- `unwrap=True` for the shipped weights, `unwrap=False` for resumable state.
+- Shapes that can silently broadcast instead of raising.
+- Distributed eval gathering (`gather_for_metrics` vs raw `gather` with sampler
+  padding) and uneven-shard loss/token weighting.
+- Collective ordering across ranks, microbatch/step rendezvous alignment, and
+  keeping rank-0 decorators strictly on I/O (never around collectives).
+- Per-rank seed offsets and per-rank RNG state checkpointing.
+- Separating resumable training checkpoints (`unwrap=False`) from exported
+  inference weights (`unwrap=True`), and explicitly stating `monitor` and
+  `higher_is_better` rather than inferring from metric names.
 
-Verbosity is worth paying where the failure mode is a wrong number rather than a
-crash. Elsewhere it is clutter. `references/distributed.md` has the full list.
+See `references/silent-failures.md` for the full checklist.
 
 ### 7. Variants are files, not flags
 
-Research code grows variants: a rival method, a second attention scheme, an
-ablation arm. The reflex is a switch — `variant: "block"`,
-`use_confidence_head: true` — and it is almost always wrong. A switch doubles
-the state space of every line downstream of it; three switches later the file
-is a matrix of half-tested combinations nobody dares delete. Keep the structure
-fixed: the code has one shape, the shape of the experiment actually being run.
-A knob you are not sweeping is a constant. A mechanism you decided against is
-deleted, not parked behind a flag — git remembers it. New behavior is a new
-file.
+Research code has one shape: the shape of the experiment actually being run. A
+boolean switch doubles the state space of every line downstream; three switches
+later nobody knows which combinations still work.
 
-The second variant subclasses the first, and the first stays a complete,
-single-file, readable implementation. Do not extract a shared base for two
-cases — that is principle 3 applied inside your own repo. And leave the
-neighbor untouched: adding variant B must not rename, restructure, or "improve"
-variant A, because A's numbers must stay comparable and the review diff should
-be your file only.
-
-At the experiment level the same rule reads: one frozen recipe plus one small
-launch script per arm, the script holding exactly the overrides that define the
-arm. Two arms differ by a two-file diff, not by an oral tradition of which
-flags were set. And when the variant reimplements a published method, the
-reference implementation is the spec — adopt its loss, constants, and
-checkpoint layout exactly; record deviations in a comment, not a config option.
-`references/experiment-variants.md` works through all of this.
+- A knob you are not sweeping is a constant.
+- A mechanism you decided against is deleted, not parked behind a default-off
+  flag — git remembers it.
+- New behavior is a new file. The second variant subclasses the first complete,
+  single-file implementation; the first stays byte-identical.
+- At the experiment level: one frozen recipe plus one small launch script per
+  arm holding only that arm's overrides. Two arms differ by a two-file diff,
+  not oral tradition.
+- When reimplementing a published method, the reference implementation is the
+  spec. Match its loss, constants, and checkpoint layout exactly; record any
+  necessary deviation in a comment, not a config flag.
 
 ## Smells
 
-Each indicates a principle above got traded away. They apply to code being
-written now — not as a license to audit code you were not asked about.
+Each signals a principle traded away. Apply them to code being written now —
+never as a license to audit untouched files:
 
-- A registry, builder, or `build_from_cfg` layer (1)
+- A registry, builder, or `build_from_cfg` indirection (1)
 - A `Trainer` class, or a hook/callback/lifecycle system (4)
-- An ABC with more than about two abstract methods — that is a hook framework
-  wearing a protocol's clothes (1)
-- A wrapper extracted to avoid copying twenty lines (3)
-- `if rank == 0` inside the training loop (4)
-- A loss returning a bare tensor; a metric averaged per batch (5)
-- Config-vs-CLI confusion: model or augmentation choices behind a flag, or
-  `epoch`/`num_workers` frozen into the archived config. What the experiment
-  *is* goes in the config; how this invocation runs goes on the CLI.
-- A config flag whose two settings mean "the old experiment" and "the new
-  one" (7)
-- A base class extracted for the second variant, or a diff that "improves" the
-  neighboring variant while adding yours (7)
-- More lines validating inputs than computing — a guard ladder in front of code
-  whose natural failure is already loud and one line away (7)
+- An ABC with more than ~2 abstract methods — a hook framework in disguise (1)
+- A wrapper written to avoid copying ~20 lines, or a base class extracted for
+  just two variants (3, 7)
+- `if rank == 0` scattered through the core loop (4)
+- A loss returning a bare tensor, or a metric averaged per batch (5)
+- Config-vs-CLI confusion: experiment identity behind CLI flags, or invocation
+  details (`num_workers`, resume path, job name) frozen into the recipe (1, 7)
+- A config flag whose two settings mean "the old experiment" and "the new one" (7)
+- A diff that renames, restyles, or "improves" a neighboring variant while
+  adding yours (7)
+- More lines validating inputs than computing, where the next line already
+  fails loudly (Style, 6)
+- Comments that narrate the next line or talk to a PR reviewer (Style)
 
 ## References
 
-- `references/config-contract.md` — the attribute contract, an annotated config,
-  and the two consistency rules that silently produce wrong numbers.
-- `references/extending.md` — worked examples for dataset, loss, metric,
-  scheduler, gradient clipper, tracker, subcommand.
-- `references/distributed.md` — rank-0 gating, gathering, checkpointing, seeding.
-- `references/experiment-variants.md` — several research variants in one
-  codebase: fixed structure over switches, variant-subclasses-first, the
-  neighbor rule, per-arm recipes, cutting decision ceremony, lean comments.
-- `references/tradeoffs.md` — what each decision costs and when to choose
-  differently.
+Read on demand when working in the corresponding area:
 
-Treat the reference code as illustration, not specification. Adapt it to the
+- `references/code-style.md` — cutting decision ceremony, load-bearing comments
+  and ASCII diagrams, local imports, flat configs, minimal-diff discipline.
+- `references/abstraction-and-variants.md` — files over flags, subclass-first
+  variants, vendoring across library boundaries, per-arm recipes, reference
+  implementations as spec.
+- `references/silent-failures.md` — where explicitness pays off: shape traps,
+  distributed gathering/reduction, collectives, seeding, checkpointing.
+- `references/tradeoffs.md` — what each choice costs, working inside large
+  trainers vs greenfield repos, and when to choose differently.
+- `references/minimal-repo-pattern.md` — a compact greenfield illustration of
+  executable Python configs, attribute contracts, and a linear 25-line loop.
+
+Treat all reference code as illustration, not specification. Adapt it to the
 codebase you are actually in.

@@ -1,55 +1,52 @@
 # dl-training-codebase
 
-A [Claude Code](https://claude.com/claude-code) skill for building and extending
-deep-learning training codebases that stay **hackable**.
+A coding-agent skill encoding **writing style, coding conventions, and design
+taste** for deep-learning and ML research codebases that stay **hackable** —
+across LLMs, RL, multimodal, and vision training.
 
-Most training frameworks optimize for *not writing code*. This skill encodes an
-architecture that optimizes for *being able to change any line of code* — the
-design distilled from [MarkXCloud/Template](https://github.com/MarkXCloud/Template).
+Most ML frameworks optimize for *not writing code*. This skill optimizes for
+*time-to-change*: how quickly you can open a file, read the real execution
+path, and modify an arbitrary behavior without dragging along framework
+machinery or breaking neighboring experiments.
 
-## The bet
+## Core ideas
 
-Most training frameworks optimize for *not writing code*. This one optimizes for
-*time-to-change*: how long it takes to open the codebase and alter an arbitrary
-behavior. The skill is about the judgment calls that follow from that bet — what
-to build, what to refuse to build, and how to tell which is which.
+### Writing style & restraint (applied first)
+- **Restrained, disciplined, rule-following output.** Never reach for extra
+  tools or abstractions beyond what the request needs, and never over-engineer a
+  straight-line edit.
+- **Smallest change that works.** Work inside the host codebase's conventions;
+  never turn a targeted task into a repo migration or unsolicited critique.
+- **Cut decision ceremony.** Delete guard ladders that restate errors the next
+  line already raises, unnecessary dataclasses/ABCs, and defensive normalization
+  of internal inputs.
+- **Load-bearing comments only.** Explain constraints and why the obvious
+  alternative fails (`not X: X breaks because ...`); draw compact ASCII
+  diagrams for masks, packing, and memory layouts. Never narrate code or
+  address PR reviewers in comments.
+- **Local optional imports & untouched neighbors.** Import heavy or
+  variant-specific deps in the branch that uses them; leave sibling code
+  byte-identical so baselines stay comparable.
 
-## Principles
-
-- **Indirection must earn its keep.** A registry that maps `'resnet50'` to a
-  constructor you could have imported has no answer to "what does this let me
-  do?". Hence configs that are executable Python constructing real objects.
-- **Contracts can be conventions.** A list of attribute names read in one block
-  at startup is a fine interface. Formalize when it has real consumers, not
-  before.
-- **Duplication beats the wrong abstraction**, especially across a library
-  boundary. Copy the eighty-line method and change line forty — with a pinned
-  version and a provenance comment.
-- **Put complexity where it can be ignored** — decorators and a subclass, so the
-  training loop stays 25 readable lines. Not behind hooks the reader must trace.
-- **Uniform shapes, so the loop never branches.** Losses always return a dict;
-  metrics always accumulate then compute.
-- **Be explicit exactly where silence corrupts results** — `gather_for_metrics`
-  vs `gather`, per-rank seeds, `unwrap` on save. Quiet everywhere else.
-- **Variants are files, not flags.** A second research variant subclasses the
-  first complete implementation and gets its own frozen recipe + launch script —
-  not a config switch. The neighboring variant stays byte-identical so its
-  numbers stay comparable.
-
-## Restraint
-
-The skill's first section is applied to Claude's own output, not to your code. It
-exists to keep model behavior **restrained, disciplined, and rule-following** —
-not tool-abusive, not over-engineered: make the smallest change that satisfies
-the request, work inside the host codebase's existing conventions, and don't
-abstract for a second case that doesn't exist. It ships a calibration table of
-right-sized versus over-designed responses, because a skill full of
-architectural principles otherwise tempts a model to turn "add a loss function"
-into a refactor.
-
-The smell list (registry layers, `Trainer` classes, hook systems, rank checks in
-the loop) is scoped to code being written now — explicitly not a license to audit
-a repo nobody asked about.
+### Design taste
+- **Indirection must earn its keep.** No registries, factories, or pass-through
+  wrappers that do nothing direct Python cannot.
+- **Contracts can be conventions.** Formalize schemas/protocols when multiple
+  consumers need them or failures are late/confusing — not up front.
+- **Duplication beats the wrong abstraction.** Vendor the smallest unit with a
+  pinned version and provenance comment instead of fragile wrappers; wait for
+  the third variant before extracting a shared base class.
+- **Linear core paths.** Keep training/eval loops readable top-to-bottom; push
+  rank-0 I/O behind decorators/helpers, never behind `Trainer` lifecycle hooks.
+- **Uniform shapes.** Dict-returning losses and accumulate-then-compute metrics
+  keep control flow branch-free.
+- **Explicit only where silence corrupts results.** Spend assertions on silent
+  wrong numbers and hangs (broadcasting traps, distributed padding/reduction,
+  collective ordering, per-rank seeding, weight unwrapping), not on obvious
+  crashes.
+- **Variants are files, not flags.** Keep code fixed to one experiment shape;
+  delete rejected ideas (git remembers); subclass the first complete variant
+  for the second; give each arm one frozen recipe + one small launch script.
 
 ## Install
 
@@ -63,52 +60,43 @@ git clone https://github.com/MarkXCloud/dl-training-codebase-skill.git \
     .claude/skills/dl-training-codebase
 ```
 
-Claude Code picks up any directory under `skills/` that contains a `SKILL.md`
-with YAML frontmatter. Verify with `/skills`.
-
 ## When it triggers
 
-Scaffolding a new training repo; adding a dataset / loss / metric / scheduler to
-an existing one; designing a config system; wiring multi-GPU training; adding a
-second experimental variant or ablation arm; reviewing training code for
-accidental framework-building. Also when someone is frustrated
-that PyTorch Lightning / MMEngine / HuggingFace Trainer is "too hard to modify" —
-that frustration is the problem this architecture exists to solve.
+Writing or refactoring model, loss, dataset, evaluation, or training loop code;
+adding an experimental variant or ablation arm; deciding whether an
+abstraction, config flag, or guard is worth keeping; cutting defensive
+boilerplate and noisy comments; debugging distributed correctness pitfalls; or
+scaffolding a lean greenfield training repo.
 
 ## Layout
 
 ```
-SKILL.md                        # always loaded: restraint, principles, smells
+SKILL.md                                # always loaded: style, restraint, principles, smells
 references/
-    config-contract.md          # the attribute contract, annotated config
-    extending.md                # worked examples per component type
-    distributed.md              # rank-0 gating, gathering, checkpointing, seeding
-    experiment-variants.md      # research variants: files over flags, per-arm recipes
-    tradeoffs.md                # what each decision costs; when not to use this
+    code-style.md                       # cutting ceremony, comments & ASCII diagrams, local imports, diffs
+    abstraction-and-variants.md         # files over flags, subclass-first, vendoring, per-arm recipes
+    silent-failures.md                  # shape traps, distributed gathering/reduction, collectives, seeding, checkpoints
+    tradeoffs.md                        # costs, large host trainers vs greenfield repos, when to choose differently
+    minimal-repo-pattern.md             # compact greenfield illustration (Python config contract + linear loop)
 ```
 
-`SKILL.md` is deliberately short because it enters context on every trigger.
-Details live in `references/`, which Claude reads on demand.
+`SKILL.md` stays short because it enters context on every trigger. Detailed
+examples and checklists live in `references/`, loaded on demand.
 
 ## Scope
 
-This is a **methodology** skill, not a manual for one repository. It does not
-require the Template repo to be installed — Template's code appears as worked
-examples, and every pattern is meant to be applied to whatever codebase you are
-actually in.
+This is a **coding-style and design-judgment** skill, not a manual for any
+single repository or modality. Its writing conventions and design taste apply
+inside large distributed trainers (PyTorch FSDP, Megatron, Ray/RL, HF) just as
+well as in small standalone repos. `references/tradeoffs.md` spells out where
+each practice stops paying off.
 
-The design suits one-to-five researchers iterating hard on a model. It degrades
-as the number of people who use the code *without reading it* grows —
-`references/tradeoffs.md` is explicit about where the line is, and about the
-cases where you should choose Hydra, MMEngine, or a real framework instead.
+## Origins
 
-## Credits
-
-Distilled from [Template](https://github.com/MarkXCloud/Template) by Zili Wang,
-which is built on [accelerate](https://huggingface.co/docs/accelerate/index),
-[timm](https://github.com/huggingface/pytorch-image-models),
-[rich](https://github.com/Textualize/rich), and
-[fire](https://github.com/google/python-fire).
+Distilled from Zili Wang's work across standalone training repos
+([MarkXCloud/Template](https://github.com/MarkXCloud/Template)) and
+large-scale LLM/RL co-training codebases (including speculative-decoding draft
+arms such as EAGLE-3, DFlash, and DSpark).
 
 ## License
 
